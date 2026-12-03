@@ -2,6 +2,4 @@
 __pycache__/
 .venv/
 artifacts/chroma_db/
-*.joblib
-data/raw/*.csv
 logs/*.log
