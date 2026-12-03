@@ -55,15 +55,29 @@ sequenceDiagram
     participant Graph as Neo4j Graph DB
     participant Vec as ChromaDB Vector DB
 
-    User->>Agent: "Sales Executive, age 27, $3100/mo, 1 yr, OverTime=Yes, Satisfaction=1. Risk & retention plan?"
-    Agent->>ML: Iter 1: predict_attrition(features)
-    ML-->>Agent: JSON {probability: 0.81, risk: "High"}
+    User->>Agent: "Sales Executive in Sales, $3100/mo, 2 yrs at company, 2 yrs since promotion, OverTime=Yes, JobSatisfaction=1, WorkLifeBalance=1. Risk & retention plan?"
+    Agent->>ML: Iter 1: predict_attrition_tool(features)
+    ML-->>Agent: JSON {status: "ok", attrition_probability: 0.81, risk_level: "High"}
     Agent->>Graph: Iter 2: query_role_support(role="Sales Executive", dept="Sales")
     Graph-->>Agent: JSON {benefits, trainings, related_policies}
     Agent->>Vec: Iter 3: search_hr_policies("overtime burnout & L&D guidelines")
     Vec-->>Agent: JSON {policy_passages, doc_ids}
     Agent-->>User: Iter 4 (Early Stop): Grounded risk summary + eligible programs + policy citations
 ```
+
+### 4. ML Attrition Model & Tool
+- **Model Pipeline (`src/ml/train_model.py`):** Scikit-Learn `Pipeline` combining a `ColumnTransformer` (`StandardScaler` for numeric features and `OneHotEncoder(handle_unknown="ignore")` for categorical features) with `LogisticRegression(max_iter=1000, class_weight="balanced", random_state=42)`. Trained on `data/raw/ibm_hr_attrition.csv` using an 80/20 stratified train/test split and serialized to `artifacts/attrition_model.joblib`.
+- **Required Input Features (8 total, validated via Pydantic `AttritionInput` in `src/tools/ml_tool.py`):**
+  - `OverTime`: `"Yes"` | `"No"`
+  - `JobRole`: `"Sales Executive"`, `"Research Scientist"`, `"Laboratory Technician"`, `"Manufacturing Director"`, `"Healthcare Representative"`, `"Manager"`, `"Sales Representative"`, `"Research Director"`, `"Human Resources"`
+  - `Department`: `"Sales"`, `"Research & Development"`, `"Human Resources"`
+  - `JobSatisfaction`: integer `1`–`4`
+  - `WorkLifeBalance`: integer `1`–`4`
+  - `MonthlyIncome`: float `> 0` (USD)
+  - `YearsAtCompany`: integer `0`–`50`
+  - `YearsSinceLastPromotion`: integer `0`–`50` (validated `<= YearsAtCompany`)
+- **Risk Tiers (`_categorize_risk`):** `Low` (`< 0.35`), `Medium` (`0.35–0.64`), `High` (`>= 0.65`).
+- **Tool Interface:** Plain Python function `predict_attrition_raw(features: dict)` for direct testing and LangChain/LangGraph `@tool` wrapper `predict_attrition_tool`, returning structured JSON with `status: "ok"` (`attrition_probability`, `attrition_percentage`, `risk_level`, `inputs_used`, `disclaimer`) or `status: "error"` (`validation_error`, `model_unavailable`, `prediction_failed`).
 
 ---
 
@@ -74,7 +88,7 @@ sequenceDiagram
 | Role | Member Name | Core Responsibilities | Primary Files Owned |
 | :--- | :--- | :--- | :--- |
 | **1. Project Lead & LangGraph Architect** | *TBD* | Designs `AgentState`, builds the LangGraph `StateGraph` (nodes, conditional edges, 5-iteration cap), integrates all tools, and reviews pull requests. | `src/agent/state.py`, `src/agent/graph.py` |
-| **2. ML Pipeline Engineer** | *TBD* | Loads & cleans the IBM HR Attrition dataset, trains and saves the Scikit-Learn classification pipeline, and builds the validated ML prediction tool. | `src/ml/train.py`, `src/tools/ml_tool.py`, `artifacts/attrition_model.joblib` |
+| **2. ML Pipeline Engineer** | *TBD* | Loads & cleans the IBM HR Attrition dataset, trains and saves the Scikit-Learn classification pipeline, and builds the validated ML prediction tool & tests. | `src/ml/train_model.py`, `src/tools/ml_tool.py`, `tests/test_ml_tool.py`, `artifacts/attrition_model.joblib` |
 | **3. HR Policy & Data Curator** | *TBD* | Writes/formats the 6–8 clean Markdown HR policy, employee development, and retention guideline documents (with clear Policy IDs for RAG citations). | `data/hr_docs/*.md` |
 | **4. Vector Database (ChromaDB) Engineer** | *TBD* | Builds the document chunking and embedding ingestion script (`PersistentClient`) and the standalone semantic search tool. | `src/rag/ingest_chroma.py`, `src/tools/vector_tool.py`, `artifacts/chroma_db/` |
 | **5. Graph Database (Neo4j) Engineer** | *TBD* | Sets up the free Neo4j AuraDB cloud instance, writes the idempotent `seed.cypher` script, and builds parameterized Cypher query functions. | `neo4j/seed.cypher`, `src/tools/graph_tool.py` |
@@ -88,13 +102,13 @@ sequenceDiagram
 ```text
 hr-attrition-agent/
 ├── README.md                         # Setup instructions, diagrams, and team roles
-├── PROJECT8_CONCEPT_GUIDE.md         # Plain-English guide & viva prep for the team
-├── requirements.txt                  # Python dependencies
-├── .env.example                      # Template for LLM API key & Neo4j AuraDB credentials
+├── pyproject.toml                    # Project metadata, Python >=3.11 & dependencies (uv)
+├── uv.lock                           # Locked dependency versions
+├── .env.example                      # Template for LLM API key & Neo4j AuraDB credentials (planned)
 ├── data/
 │   ├── raw/
 │   │   └── ibm_hr_attrition.csv      # Anonymized IBM HR Attrition dataset
-│   └── hr_docs/                      # Markdown HR policies & retention guides for ChromaDB
+│   └── hr_docs/                      # Markdown HR policies & retention guides for ChromaDB (planned)
 │       ├── pol01_flexible_work.md
 │       ├── pol02_overtime_burnout.md
 │       ├── pol03_compensation_review.md
@@ -103,29 +117,29 @@ hr-attrition-agent/
 │       └── pol06_retention_checkin_guide.md
 ├── artifacts/                        # Saved Deliverables (ML model + ChromaDB store)
 │   ├── attrition_model.joblib
-│   └── chroma_db/
-├── neo4j/
-│   └── seed.cypher                   # Idempotent Neo4j setup script (uses MERGE)
-├── logs/                             # Deliverable 5: Saved per-iteration agent test logs
+│   └── chroma_db/                    # Persisted ChromaDB vector store (planned)
+├── neo4j/                            # (planned)
+│   └── seed.cypher                   # Idempotent Neo4j setup script (uses MERGE) (planned)
+├── logs/                             # Deliverable 5: Saved per-iteration agent test logs (planned)
 │   └── test_runs.jsonl
 ├── src/
-│   ├── config.py                     # Centralized paths and environment loading
+│   ├── config.py                     # Centralized paths and environment loading (planned)
 │   ├── ml/
-│   │   └── train.py                  # Train, evaluate, and save ML classifier
-│   ├── rag/
-│   │   └── ingest_chroma.py          # Chunk docs, generate embeddings, save ChromaDB
+│   │   └── train_model.py            # Train, evaluate, and save ML classifier
+│   ├── rag/                          # (planned)
+│   │   └── ingest_chroma.py          # Chunk docs, generate embeddings, save ChromaDB (planned)
 │   ├── tools/
 │   │   ├── ml_tool.py                # Standalone ML function + LangGraph @tool
-│   │   ├── vector_tool.py            # Standalone ChromaDB search + LangGraph @tool
-│   │   └── graph_tool.py             # Standalone Neo4j Cypher queries + LangGraph @tool
-│   ├── agent/
+│   │   ├── vector_tool.py            # Standalone ChromaDB search + LangGraph @tool (planned)
+│   │   └── graph_tool.py             # Standalone Neo4j Cypher queries + LangGraph @tool (planned)
+│   ├── agent/                        # (planned)
 │   │   ├── state.py                  # TypedDict AgentState (messages, iteration_count, log)
 │   │   ├── logger.py                 # Structured JSONL iteration logger
 │   │   └── graph.py                  # LangGraph StateGraph workflow
-│   └── cli.py                        # Interactive command-line chat interface
+│   └── cli.py                        # Interactive command-line chat interface (planned)
 └── tests/
-    ├── test_tools.py                 # Independent Phase 1 tool tests
-    └── test_agent_loop.py            # Phase 2 dynamic routing, error & limit tests
+    ├── test_ml_tool.py               # ML prediction tool unit & validation tests
+    └── test_agent_loop.py            # Phase 2 dynamic routing, error & limit tests (planned)
 ```
 
 ---
@@ -141,22 +155,18 @@ hr-attrition-agent/
 
 ## Setup & Installation
 
-### 1. Clone Repository & Activate Virtual Environment
+### 1. Clone Repository & Sync Environment (`uv`)
+Requires **Python `>= 3.11`** and [`uv`](https://docs.astral.sh/uv/).
 ```bash
 git clone <your-repo-url>
 cd hr-attrition-agent
-python -m venv venv
 
-# Windows:
-venv\Scripts\activate
-# macOS / Linux:
-source venv/bin/activate
-
-pip install -r requirements.txt
+# Creates .venv and installs locked runtime & dev dependencies (including pytest)
+uv sync
 ```
 
-### 2. Configure Environment Variables
-Copy `.env.example` to `.env` and fill in your credentials (using **Neo4j AuraDB Free** so no local Docker install is required):
+### 2. Configure Environment Variables *(upcoming: ChromaDB, Neo4j & LLM agent)*
+Once the ChromaDB, Neo4j, and LLM agent components are added, copy `.env.example` to `.env` (`.env` is already gitignored) and fill in your credentials (using **Neo4j AuraDB Free** so no local Docker install is required):
 ```env
 # Use your chosen LLM provider key (OpenAI, Gemini, or Groq)
 LLM_API_KEY=your_api_key_here
@@ -169,24 +179,29 @@ NEO4J_PASSWORD=your_auradb_password
 
 ### 3. Build Saved Artifacts (Phase 1)
 ```bash
-# Step 1: Train and save the Scikit-Learn classification model
-python src/ml/train.py
+# Step 1 (Implemented): Train and save the Scikit-Learn classification model
+# Note: artifacts/attrition_model.joblib is already included and can be regenerated with:
+uv run python src/ml/train_model.py
 
-# Step 2: Chunk, embed, and persist HR documents in ChromaDB
-python src/rag/ingest_chroma.py
+# Step 2 (Upcoming): Chunk, embed, and persist HR documents in ChromaDB
+uv run python src/rag/ingest_chroma.py
 
-# Step 3: Seed the Neo4j graph
+# Step 3 (Upcoming): Seed the Neo4j graph
 # Paste and run neo4j/seed.cypher inside the Neo4j AuraDB Query console
 ```
 
 ### 4. Verify Tools Independently
 ```bash
-pytest tests/test_tools.py
+# Run the full test suite
+uv run pytest
+
+# Or run the ML tool tests specifically
+uv run pytest tests/test_ml_tool.py
 ```
 
-### 5. Run the LangGraph Agent (Phase 2)
+### 5. Run the LangGraph Agent *(upcoming: Phase 2)*
 ```bash
-python src/cli.py
+uv run python src/cli.py
 ```
 
 ---
@@ -200,6 +215,6 @@ python src/cli.py
 3. **Missing Information — 0 Tool Calls (Clarifying Question):**
    *"Is this Sales employee going to leave the company?"*
 4. **Full Multi-Tool Synergy (ML -> Neo4j -> ChromaDB):**
-   *"Assess attrition risk for a 27-year-old Sales Executive in Sales earning $3,100/month, 1 year at company, OverTime=Yes, JobSatisfaction=1. Recommend eligible support programs and cite relevant HR policies."*
+   *"Assess attrition risk for a Sales Executive in Sales earning $3,100/month, 2 years at company, 2 years since last promotion, OverTime=Yes, JobSatisfaction=1, WorkLifeBalance=1. Recommend eligible support programs and cite relevant HR policies."*
 5. **Hypothetical "What-If" Comparison (Multiple ML Calls):**
    *"For that same Sales Executive, how much would their attrition risk change if we stopped their overtime and improved job satisfaction to 3?"*
