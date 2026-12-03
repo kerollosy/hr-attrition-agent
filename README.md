@@ -60,8 +60,8 @@ sequenceDiagram
     ML-->>Agent: JSON {status: "ok", attrition_probability: 0.81, risk_level: "High"}
     Agent->>Graph: Iter 2: query_role_support(role="Sales Executive", dept="Sales")
     Graph-->>Agent: JSON {benefits, trainings, related_policies}
-    Agent->>Vec: Iter 3: search_hr_policies("overtime burnout & L&D guidelines")
-    Vec-->>Agent: JSON {policy_passages, doc_ids}
+    Agent->>Vec: Iter 3: search_hr_policies_tool(query="overtime burnout & L&D guidelines")
+    Vec-->>Agent: JSON {status: "ok", results: [...]}
     Agent-->>User: Iter 4 (Early Stop): Grounded risk summary + eligible programs + policy citations
 ```
 
@@ -79,6 +79,15 @@ sequenceDiagram
 - **Risk Tiers (`_categorize_risk`):** `Low` (`< 0.35`), `Medium` (`0.35–0.64`), `High` (`>= 0.65`).
 - **Tool Interface:** Plain Python function `predict_attrition_raw(features: dict)` for direct testing and LangChain/LangGraph `@tool` wrapper `predict_attrition_tool`, returning structured JSON with `status: "ok"` (`attrition_probability`, `attrition_percentage`, `risk_level`, `inputs_used`, `disclaimer`) or `status: "error"` (`validation_error`, `model_unavailable`, `prediction_failed`).
 
+### 5. Vector Database & HR Policy Search Tool
+- **HR Policy Corpus (`data/hr_docs/`):** Six structured Markdown documents (`POL-01` through `POL-06`) covering flexible work, overtime & burnout limits, compensation review & pay equity, learning & development budgets, internal mobility, and manager stay-interview guidelines.
+- **Ingestion & Chunking (`src/rag/ingest_chroma.py`):** Splits each document by `##` section headers (`DEFAULT_CHUNK_SIZE=800`, `DEFAULT_CHUNK_OVERLAP=120`) with document/section context headers and persists them into a local ChromaDB `PersistentClient` (`artifacts/chroma_db/`, collection `hr_policies`, cosine similarity space) using ChromaDB's local ONNX `all-MiniLM-L6-v2` `DefaultEmbeddingFunction` (no external API keys required).
+- **Validated Search Parameters (`PolicySearchInput` in `src/tools/vector_tool.py`):**
+  - `query`: non-empty search string (`2`–`500` chars)
+  - `top_k`: integer `1`–`10` (default `3`)
+  - `policy_id`: optional filter (`"POL-01"` through `"POL-06"`, case-normalized)
+- **Tool Interface:** Plain Python function `search_hr_policies_raw` and LangChain/LangGraph `@tool` wrapper `search_hr_policies_tool`, returning structured JSON with `status: "ok"` (ranked `results` with `policy_id`, `doc_title`, `section`, `relevance_score`, `passage`) or `status: "error"` (`validation_error`, `vector_db_unavailable`, `search_failed`).
+
 ---
 
 ## Team Structure (7 Roles)
@@ -90,7 +99,7 @@ sequenceDiagram
 | **1. Project Lead & LangGraph Architect** | *TBD* | Designs `AgentState`, builds the LangGraph `StateGraph` (nodes, conditional edges, 5-iteration cap), integrates all tools, and reviews pull requests. | `src/agent/state.py`, `src/agent/graph.py` |
 | **2. ML Pipeline Engineer** | *TBD* | Loads & cleans the IBM HR Attrition dataset, trains and saves the Scikit-Learn classification pipeline, and builds the validated ML prediction tool & tests. | `src/ml/train_model.py`, `src/tools/ml_tool.py`, `tests/test_ml_tool.py`, `artifacts/attrition_model.joblib` |
 | **3. HR Policy & Data Curator** | *TBD* | Writes/formats the 6–8 clean Markdown HR policy, employee development, and retention guideline documents (with clear Policy IDs for RAG citations). | `data/hr_docs/*.md` |
-| **4. Vector Database (ChromaDB) Engineer** | *TBD* | Builds the document chunking and embedding ingestion script (`PersistentClient`) and the standalone semantic search tool. | `src/rag/ingest_chroma.py`, `src/tools/vector_tool.py`, `artifacts/chroma_db/` |
+| **4. Vector Database (ChromaDB) Engineer** | *TBD* | Builds the document chunking and embedding ingestion script (`PersistentClient`) and the standalone semantic search tool & tests. | `src/rag/ingest_chroma.py`, `src/tools/vector_tool.py`, `tests/test_vector_tool.py`, `artifacts/chroma_db/` |
 | **5. Graph Database (Neo4j) Engineer** | *TBD* | Sets up the free Neo4j AuraDB cloud instance, writes the idempotent `seed.cypher` script, and builds parameterized Cypher query functions. | `neo4j/seed.cypher`, `src/tools/graph_tool.py` |
 | **6. Testing, Logging & QA Engineer** | *TBD* | Implements the per-iteration JSONL logger, writes unit tests for all 3 tools, and runs the agent integration test suite (capturing Deliverable 5 logs). | `src/agent/logger.py`, `tests/`, `logs/` |
 | **7. Interface & Documentation Lead** | *TBD* | Builds the CLI/chat interface, maintains `README.md` and architecture diagrams, and organizes the pre-discussion team walkthrough. | `src/cli.py`, `README.md`, `docs/` |
@@ -108,7 +117,7 @@ hr-attrition-agent/
 ├── data/
 │   ├── raw/
 │   │   └── ibm_hr_attrition.csv      # Anonymized IBM HR Attrition dataset
-│   └── hr_docs/                      # Markdown HR policies & retention guides for ChromaDB (planned)
+│   └── hr_docs/                      # Markdown HR policies & retention guides for ChromaDB
 │       ├── pol01_flexible_work.md
 │       ├── pol02_overtime_burnout.md
 │       ├── pol03_compensation_review.md
@@ -117,7 +126,7 @@ hr-attrition-agent/
 │       └── pol06_retention_checkin_guide.md
 ├── artifacts/                        # Saved Deliverables (ML model + ChromaDB store)
 │   ├── attrition_model.joblib
-│   └── chroma_db/                    # Persisted ChromaDB vector store (planned)
+│   └── chroma_db/                    # Local persisted ChromaDB vector store (gitignored)
 ├── neo4j/                            # (planned)
 │   └── seed.cypher                   # Idempotent Neo4j setup script (uses MERGE) (planned)
 ├── logs/                             # Deliverable 5: Saved per-iteration agent test logs (planned)
@@ -126,11 +135,11 @@ hr-attrition-agent/
 │   ├── config.py                     # Centralized paths and environment loading (planned)
 │   ├── ml/
 │   │   └── train_model.py            # Train, evaluate, and save ML classifier
-│   ├── rag/                          # (planned)
-│   │   └── ingest_chroma.py          # Chunk docs, generate embeddings, save ChromaDB (planned)
+│   ├── rag/
+│   │   └── ingest_chroma.py          # Chunk docs, generate local embeddings, save ChromaDB
 │   ├── tools/
 │   │   ├── ml_tool.py                # Standalone ML function + LangGraph @tool
-│   │   ├── vector_tool.py            # Standalone ChromaDB search + LangGraph @tool (planned)
+│   │   ├── vector_tool.py            # Standalone ChromaDB search + LangGraph @tool
 │   │   └── graph_tool.py             # Standalone Neo4j Cypher queries + LangGraph @tool (planned)
 │   ├── agent/                        # (planned)
 │   │   ├── state.py                  # TypedDict AgentState (messages, iteration_count, log)
@@ -139,6 +148,7 @@ hr-attrition-agent/
 │   └── cli.py                        # Interactive command-line chat interface (planned)
 └── tests/
     ├── test_ml_tool.py               # ML prediction tool unit & validation tests
+    ├── test_vector_tool.py           # ChromaDB ingestion & policy search tool tests
     └── test_agent_loop.py            # Phase 2 dynamic routing, error & limit tests (planned)
 ```
 
@@ -165,8 +175,8 @@ cd hr-attrition-agent
 uv sync
 ```
 
-### 2. Configure Environment Variables *(upcoming: ChromaDB, Neo4j & LLM agent)*
-Once the ChromaDB, Neo4j, and LLM agent components are added, copy `.env.example` to `.env` (`.env` is already gitignored) and fill in your credentials (using **Neo4j AuraDB Free** so no local Docker install is required):
+### 2. Configure Environment Variables *(upcoming: Neo4j & LLM agent)*
+ChromaDB runs locally using built-in ONNX embeddings with no API key required. Once the Neo4j and LLM agent components are added, copy `.env.example` to `.env` (`.env` is already gitignored) and fill in your credentials (using **Neo4j AuraDB Free** so no local Docker install is required):
 ```env
 # Use your chosen LLM provider key (OpenAI, Gemini, or Groq)
 LLM_API_KEY=your_api_key_here
@@ -183,7 +193,7 @@ NEO4J_PASSWORD=your_auradb_password
 # Note: artifacts/attrition_model.joblib is already included and can be regenerated with:
 uv run python src/ml/train_model.py
 
-# Step 2 (Upcoming): Chunk, embed, and persist HR documents in ChromaDB
+# Step 2 (Implemented): Chunk, embed locally, and persist HR documents in ChromaDB
 uv run python src/rag/ingest_chroma.py
 
 # Step 3 (Upcoming): Seed the Neo4j graph
@@ -195,8 +205,9 @@ uv run python src/rag/ingest_chroma.py
 # Run the full test suite
 uv run pytest
 
-# Or run the ML tool tests specifically
+# Or run individual tool tests
 uv run pytest tests/test_ml_tool.py
+uv run pytest tests/test_vector_tool.py
 ```
 
 ### 5. Run the LangGraph Agent *(upcoming: Phase 2)*
