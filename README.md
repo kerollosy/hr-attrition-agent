@@ -58,8 +58,8 @@ sequenceDiagram
     User->>Agent: "Sales Executive in Sales, $3100/mo, 2 yrs at company, 2 yrs since promotion, OverTime=Yes, JobSatisfaction=1, WorkLifeBalance=1. Risk & retention plan?"
     Agent->>ML: Iter 1: predict_attrition_tool(features)
     ML-->>Agent: JSON {status: "ok", attrition_probability: 0.81, risk_level: "High"}
-    Agent->>Graph: Iter 2: query_role_support(role="Sales Executive", dept="Sales")
-    Graph-->>Agent: JSON {benefits, trainings, related_policies}
+    Agent->>Graph: Iter 2: query_role_support_tool(job_role="Sales Executive", department="Sales")
+    Graph-->>Agent: JSON {status: "ok", benefits: [...], trainings: [...], related_policies: [...]}
     Agent->>Vec: Iter 3: search_hr_policies_tool(query="overtime burnout & L&D guidelines")
     Vec-->>Agent: JSON {status: "ok", results: [...]}
     Agent-->>User: Iter 4 (Early Stop): Grounded risk summary + eligible programs + policy citations
@@ -88,6 +88,14 @@ sequenceDiagram
   - `policy_id`: optional filter (`"POL-01"` through `"POL-06"`, case-normalized)
 - **Tool Interface:** Plain Python function `search_hr_policies_raw` and LangChain/LangGraph `@tool` wrapper `search_hr_policies_tool`, returning structured JSON with `status: "ok"` (ranked `results` with `policy_id`, `doc_title`, `section`, `relevance_score`, `passage`) or `status: "error"` (`validation_error`, `vector_db_unavailable`, `search_failed`).
 
+### 6. Knowledge Graph & Role Support Tool (Neo4j)
+- **Local Docker Setup & Idempotent Seed (`docker-compose.yml`, `neo4j/seed.cypher`, `src/graph/seed_neo4j.py`):** Runs `neo4j:5-community` locally via Docker Compose (`7474` Browser, `7687` Bolt) or connects to Neo4j AuraDB Free via `.env`. The idempotent Cypher seed uses uniqueness constraints and `MERGE` statements to populate **3 `Department`** nodes, **9 `JobRole`** nodes (matching the exact `(Department, JobRole)` pairs in `ibm_hr_attrition.csv`), **8 `Benefit`** nodes (`BEN-01`–`BEN-08`), **6 `TrainingOpportunity`** nodes (`TRN-01`–`TRN-06`), and **6 `HRPolicy`** nodes (`POL-01`–`POL-06`).
+- **Validated Query Parameters (`RoleSupportInput` in `src/tools/graph_tool.py`):**
+  - `job_role`: optional exact company role title (`"Sales Executive"`, `"Research Scientist"`, `"Laboratory Technician"`, `"Manufacturing Director"`, `"Healthcare Representative"`, `"Manager"`, `"Sales Representative"`, `"Research Director"`, `"Human Resources"`)
+  - `department`: optional department (`"Sales"`, `"Research & Development"`, `"Human Resources"`) — at least one of `job_role` or `department` is required
+  - `include_policies`: boolean (default `True`) to include governing `HRPolicy` nodes
+- **Tool Interface:** Parameterized Cypher queries exposed via `query_role_support_raw` and `@tool` wrapper `query_role_support_tool`, returning structured JSON with `status: "ok"` (deduplicated, sorted `departments`/`roles`, `benefits`, `trainings`, and `related_policies`) or `status: "error"` (`validation_error`, `not_found`, `graph_db_unavailable`, `query_failed`).
+
 ---
 
 ## Team Structure (7 Roles)
@@ -100,7 +108,7 @@ sequenceDiagram
 | **2. ML Pipeline Engineer** | *TBD* | Loads & cleans the IBM HR Attrition dataset, trains and saves the Scikit-Learn classification pipeline, and builds the validated ML prediction tool & tests. | `src/ml/train_model.py`, `src/tools/ml_tool.py`, `tests/test_ml_tool.py`, `artifacts/attrition_model.joblib` |
 | **3. HR Policy & Data Curator** | *TBD* | Writes/formats the 6–8 clean Markdown HR policy, employee development, and retention guideline documents (with clear Policy IDs for RAG citations). | `data/hr_docs/*.md` |
 | **4. Vector Database (ChromaDB) Engineer** | *TBD* | Builds the document chunking and embedding ingestion script (`PersistentClient`) and the standalone semantic search tool & tests. | `src/rag/ingest_chroma.py`, `src/tools/vector_tool.py`, `tests/test_vector_tool.py`, `artifacts/chroma_db/` |
-| **5. Graph Database (Neo4j) Engineer** | *TBD* | Sets up the free Neo4j AuraDB cloud instance, writes the idempotent `seed.cypher` script, and builds parameterized Cypher query functions. | `neo4j/seed.cypher`, `src/tools/graph_tool.py` |
+| **5. Graph Database (Neo4j) Engineer** | *TBD* | Sets up local Docker Neo4j / AuraDB, writes the idempotent `seed.cypher` & Python seeder, and builds parameterized Cypher query tools & tests. | `docker-compose.yml`, `neo4j/seed.cypher`, `src/graph/seed_neo4j.py`, `src/tools/graph_tool.py`, `tests/test_graph_tool.py` |
 | **6. Testing, Logging & QA Engineer** | *TBD* | Implements the per-iteration JSONL logger, writes unit tests for all 3 tools, and runs the agent integration test suite (capturing Deliverable 5 logs). | `src/agent/logger.py`, `tests/`, `logs/` |
 | **7. Interface & Documentation Lead** | *TBD* | Builds the CLI/chat interface, maintains `README.md` and architecture diagrams, and organizes the pre-discussion team walkthrough. | `src/cli.py`, `README.md`, `docs/` |
 
@@ -113,7 +121,8 @@ hr-attrition-agent/
 ├── README.md                         # Setup instructions, diagrams, and team roles
 ├── pyproject.toml                    # Project metadata, Python >=3.11 & dependencies (uv)
 ├── uv.lock                           # Locked dependency versions
-├── .env.example                      # Template for LLM API key & Neo4j AuraDB credentials (planned)
+├── docker-compose.yml                # Local Neo4j 5 Community container setup
+├── .env.example                      # Template for Neo4j credentials & LLM API key
 ├── data/
 │   ├── raw/
 │   │   └── ibm_hr_attrition.csv      # Anonymized IBM HR Attrition dataset
@@ -127,12 +136,14 @@ hr-attrition-agent/
 ├── artifacts/                        # Saved Deliverables (ML model + ChromaDB store)
 │   ├── attrition_model.joblib
 │   └── chroma_db/                    # Local persisted ChromaDB vector store (gitignored)
-├── neo4j/                            # (planned)
-│   └── seed.cypher                   # Idempotent Neo4j setup script (uses MERGE) (planned)
+├── neo4j/
+│   └── seed.cypher                   # Idempotent Neo4j setup script (uses MERGE)
 ├── logs/                             # Deliverable 5: Saved per-iteration agent test logs (planned)
 │   └── test_runs.jsonl
 ├── src/
 │   ├── config.py                     # Centralized paths and environment loading (planned)
+│   ├── graph/
+│   │   └── seed_neo4j.py             # Python runner to execute neo4j/seed.cypher
 │   ├── ml/
 │   │   └── train_model.py            # Train, evaluate, and save ML classifier
 │   ├── rag/
@@ -140,7 +151,7 @@ hr-attrition-agent/
 │   ├── tools/
 │   │   ├── ml_tool.py                # Standalone ML function + LangGraph @tool
 │   │   ├── vector_tool.py            # Standalone ChromaDB search + LangGraph @tool
-│   │   └── graph_tool.py             # Standalone Neo4j Cypher queries + LangGraph @tool (planned)
+│   │   └── graph_tool.py             # Standalone Neo4j Cypher queries + LangGraph @tool
 │   ├── agent/                        # (planned)
 │   │   ├── state.py                  # TypedDict AgentState (messages, iteration_count, log)
 │   │   ├── logger.py                 # Structured JSONL iteration logger
@@ -149,6 +160,7 @@ hr-attrition-agent/
 └── tests/
     ├── test_ml_tool.py               # ML prediction tool unit & validation tests
     ├── test_vector_tool.py           # ChromaDB ingestion & policy search tool tests
+    ├── test_graph_tool.py            # Neo4j graph tool unit & live integration tests
     └── test_agent_loop.py            # Phase 2 dynamic routing, error & limit tests (planned)
 ```
 
@@ -175,19 +187,25 @@ cd hr-attrition-agent
 uv sync
 ```
 
-### 2. Configure Environment Variables *(upcoming: Neo4j & LLM agent)*
-ChromaDB runs locally using built-in ONNX embeddings with no API key required. Once the Neo4j and LLM agent components are added, copy `.env.example` to `.env` (`.env` is already gitignored) and fill in your credentials (using **Neo4j AuraDB Free** so no local Docker install is required):
+### 2. Configure Environment Variables & Start Local Neo4j
+Copy `.env.example` to `.env` (`.env` is already gitignored). The defaults match the local Docker Neo4j service in `docker-compose.yml` (or you can swap in **Neo4j AuraDB Free** cloud credentials):
 ```env
-# Use your chosen LLM provider key (OpenAI, Gemini, or Groq)
+# LLM provider API key (used by the Phase 2 LangGraph agent)
 LLM_API_KEY=your_api_key_here
 
-# Free Neo4j AuraDB Cloud credentials
-NEO4J_URI=neo4j+s://xxxxxxxx.databases.neo4j.io
+# Local Docker Neo4j defaults
+NEO4J_URI=bolt://localhost:7687
 NEO4J_USER=neo4j
-NEO4J_PASSWORD=your_auradb_password
+NEO4J_PASSWORD=hr_attrition_dev_password
+NEO4J_DATABASE=neo4j
 ```
 
-### 3. Build Saved Artifacts (Phase 1)
+Start the local Neo4j container:
+```bash
+docker compose up -d
+```
+
+### 3. Build Saved Artifacts & Seed Databases (Phase 1)
 ```bash
 # Step 1 (Implemented): Train and save the Scikit-Learn classification model
 # Note: artifacts/attrition_model.joblib is already included and can be regenerated with:
@@ -196,18 +214,20 @@ uv run python src/ml/train_model.py
 # Step 2 (Implemented): Chunk, embed locally, and persist HR documents in ChromaDB
 uv run python src/rag/ingest_chroma.py
 
-# Step 3 (Upcoming): Seed the Neo4j graph
-# Paste and run neo4j/seed.cypher inside the Neo4j AuraDB Query console
+# Step 3 (Implemented): Seed the Neo4j graph (idempotent; safe to re-run)
+uv run python src/graph/seed_neo4j.py
+# Or paste and run neo4j/seed.cypher inside Neo4j Browser (http://localhost:7474) / AuraDB Query console
 ```
 
 ### 4. Verify Tools Independently
 ```bash
-# Run the full test suite
+# Run the full test suite (unit tests + live Neo4j integration tests)
 uv run pytest
 
 # Or run individual tool tests
 uv run pytest tests/test_ml_tool.py
 uv run pytest tests/test_vector_tool.py
+uv run pytest tests/test_graph_tool.py
 ```
 
 ### 5. Run the LangGraph Agent *(upcoming: Phase 2)*
