@@ -376,22 +376,26 @@ def test_final_synthesis_prompt_strips_tool_messages():
             tool_calls=[{"id": "tc_1", "name": "query_role_support_tool", "args": {"job_role": "Manager"}}],
         ),
         ToolMessage(
-            content='{"status":"ok","job_role":"Manager"}',
+            content='{"status":"ok","job_role":"Manager","work_mode":"Full Hybrid","benefits":[{"id":"BEN-01","name":"Full Hybrid"}],"trainings":[{"id":"TRN-01","name":"Leadership Track"}]}',
             tool_call_id="tc_1",
             name="query_role_support_tool",
         ),
     ]
 
     final_prompt = _build_final_synthesis_prompt(prompt, max_iterations=5)
+    assert len(final_prompt) == 2
+    assert isinstance(final_prompt[0], SystemMessage)
+    assert isinstance(final_prompt[1], HumanMessage)
     assert not any(isinstance(m, ToolMessage) for m in final_prompt)
     assert not any(isinstance(m, AIMessage) and getattr(m, "tool_calls", None) for m in final_prompt)
-    assert any(isinstance(m, AIMessage) and m.content == "Checking..." for m in final_prompt)
+    assert "Compare roles" in final_prompt[-1].content
     assert "query_role_support_tool" in final_prompt[-1].content
-    assert '"job_role":"Manager"' in final_prompt[-1].content
+    assert "BEN-01 (Full Hybrid)" in final_prompt[-1].content
+    assert "TRN-01 (Leadership Track)" in final_prompt[-1].content
     assert "Do NOT call any tools" in final_prompt[-1].content
 
 
-def test_iteration_five_provider_error_falls_back_gracefully(tmp_path):
+def test_iteration_five_provider_error_falls_back_gracefully(mock_neo4j, tmp_path):
     class ErrorOnIterFiveLLM:
         def __init__(self):
             self.calls = 0
@@ -401,6 +405,17 @@ def test_iteration_five_provider_error_falls_back_gracefully(tmp_path):
 
         def invoke(self, messages):
             self.calls += 1
+            if self.calls == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "e1",
+                            "name": "query_role_support_tool",
+                            "args": {"job_role": "Sales Executive", "department": "Sales"},
+                        }
+                    ],
+                )
             if self.calls >= 5:
                 raise RuntimeError("Error code: 400 - Tool choice is none, but model called a tool")
             return AIMessage(
@@ -422,8 +437,13 @@ def test_iteration_five_provider_error_falls_back_gracefully(tmp_path):
     assert res["iteration_count"] == 5
     assert len(res["tools_called"]) == 4
     assert res["log"][-1]["action"] == "limit_reached"
-    assert "safety limit" in res["answer"].lower()
+    assert "Tool choice is none" in res["log"][-1]["fallback_reason"]
+    assert "Findings gathered so far:" in res["answer"]
+    assert "Sales Executive" in res["answer"]
+    assert "BEN-01 (Full Hybrid)" in res["answer"]
+    assert "POL-02" in res["answer"]
     assert "Completed tools so far:" in res["answer"]
+    assert "Still unresolved:" in res["answer"]
 
 
 def test_multi_provider_llm_config(monkeypatch):

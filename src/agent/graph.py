@@ -119,57 +119,146 @@ def _trim_prior_turn_tool_history(
     return trimmed
 
 
+def _summarize_tool_output_for_report(
+    tool_name: str,
+    output: dict[str, Any],
+    *,
+    max_passage_chars: int = 240,
+) -> str:
+    """Format one tool's structured JSON output into concise, grounded text."""
+    if not isinstance(output, dict):
+        return f"{tool_name}: {str(output)[:max_passage_chars]}"
+
+    if output.get("status") != "ok":
+        return f"{tool_name} error ({output.get('error_type', 'error')}): {output.get('message', '')}"
+
+    if tool_name == "predict_attrition_tool":
+        inputs = output.get("inputs_used") or {}
+        return (
+            f"predict_attrition_tool: {output.get('attrition_percentage')} "
+            f"({output.get('risk_level')} risk) for {inputs.get('JobRole', '?')} "
+            f"in {inputs.get('Department', '?')} "
+            f"(OverTime={inputs.get('OverTime', '?')}, "
+            f"JobSatisfaction={inputs.get('JobSatisfaction', '?')}, "
+            f"WorkLifeBalance={inputs.get('WorkLifeBalance', '?')}). "
+            f"Disclaimer: {output.get('disclaimer', '')}"
+        )
+
+    if tool_name == "query_role_support_tool":
+        target = output.get("job_role") or output.get("department") or "unknown"
+        details: list[str] = []
+        if output.get("work_mode"):
+            details.append(f"work_mode={output['work_mode']}")
+        if output.get("departments"):
+            details.append(f"departments={', '.join(output['departments'])}")
+        if output.get("roles"):
+            details.append(f"roles={', '.join(output['roles'])}")
+        benefits = ", ".join(
+            f"{b['id']} ({b['name']})" for b in output.get("benefits", []) if b.get("id")
+        ) or "none"
+        trainings = ", ".join(
+            f"{t['id']} ({t['name']})" for t in output.get("trainings", []) if t.get("id")
+        ) or "none"
+        meta = f" [{'; '.join(details)}]" if details else ""
+        return f"query_role_support_tool ({target}{meta}): Benefits: {benefits} | Trainings: {trainings}"
+
+    if tool_name == "search_hr_policies_tool":
+        results = output.get("results", [])
+        if not results:
+            return f"search_hr_policies_tool (query={output.get('query')!r}): 0 matching passages"
+        snippets: list[str] = []
+        for hit in results[:3]:
+            pid = hit.get("policy_id", "?")
+            section = hit.get("section") or hit.get("doc_title") or ""
+            passage = " ".join(str(hit.get("passage", "")).split())[:max_passage_chars]
+            header = f"{pid} ({section})" if section else str(pid)
+            snippets.append(f"{header}: {passage}")
+        return f"search_hr_policies_tool ({len(results)} hits): " + " || ".join(snippets)
+
+    return f"{tool_name}: {json.dumps(output, ensure_ascii=False, separators=(',', ':'), default=str)[:max_passage_chars]}"
+
+
 def _build_final_synthesis_prompt(
     prompt: list[AnyMessage],
     max_iterations: int,
 ) -> list[AnyMessage]:
-    """Convert conversation + tool outputs into a tool-free prompt for final synthesis on iteration N."""
-    clean_messages: list[AnyMessage] = []
-    tool_summaries: list[str] = []
+    """Build a lean, tool-free prompt containing only system rules, current question, and digested tool findings."""
+    system_msg = next((m for m in prompt if isinstance(m, SystemMessage)), None)
 
-    for msg in prompt:
-        if isinstance(msg, ToolMessage):
-            tool_name = msg.name or "tool"
-            content = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, ensure_ascii=False)
-            tool_summaries.append(f"- {tool_name}: {content}")
+    last_human_idx = -1
+    for idx, msg in enumerate(prompt):
+        if isinstance(msg, HumanMessage):
+            last_human_idx = idx
+
+    current_human = prompt[last_human_idx] if last_human_idx != -1 else None
+    current_slice = prompt[last_human_idx + 1 :] if last_human_idx != -1 else prompt
+
+    tool_summaries: list[str] = []
+    for msg in current_slice:
+        if not isinstance(msg, ToolMessage):
             continue
-        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
-            has_text = (
-                bool(msg.content.strip())
-                if isinstance(msg.content, str)
-                else bool(msg.content)
-            )
-            if has_text:
-                clean_messages.append(AIMessage(content=msg.content))
-            continue
-        clean_messages.append(msg)
+        tool_name = msg.name or "tool"
+        raw_content = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, ensure_ascii=False)
+        try:
+            parsed = json.loads(raw_content)
+        except json.JSONDecodeError:
+            parsed = raw_content
+        summary = (
+            _summarize_tool_output_for_report(tool_name, parsed, max_passage_chars=350)
+            if isinstance(parsed, dict)
+            else f"{tool_name}: {str(parsed)[:350]}"
+        )
+        tool_summaries.append(f"- {summary}")
 
     tool_block = "\n".join(tool_summaries) if tool_summaries else "(no tool outputs collected)"
+    question_text = (
+        current_human.content
+        if current_human is not None and isinstance(current_human.content, str)
+        else ""
+    )
+
+    clean_messages: list[AnyMessage] = []
+    if system_msg is not None:
+        clean_messages.append(system_msg)
     clean_messages.append(
         HumanMessage(
             content=(
-                f"Tool outputs gathered so far:\n{tool_block}\n\n"
+                f"User request: {question_text}\n\n"
+                f"Findings gathered so far:\n{tool_block}\n\n"
                 f"You have reached iteration {max_iterations} of {max_iterations} (the final step). "
-                "Do NOT call any tools. Using ONLY the tool outputs above, provide your final "
-                "grounded response summarizing: (1) what you found so far, and (2) what is still "
-                "unresolved or could not be checked."
+                "Do NOT call any tools. Using ONLY the findings above, answer the user's question "
+                "as completely as possible, clearly stating: (1) what was found so far, and "
+                "(2) what is still unresolved or could not be checked."
             )
         )
     )
     return clean_messages
 
 
-def _build_limit_fallback(log_entries: list[dict[str, Any]], requested: list[str], max_iterations: int) -> str:
+def _build_limit_fallback(
+    log_entries: list[dict[str, Any]],
+    requested: list[str],
+    max_iterations: int,
+    error_note: str | None = None,
+) -> str:
+    tool_entries = [entry for entry in log_entries if entry.get("node") == "safe_tool_node"]
     completed = [
         f"{entry['tool_name']} ({entry.get('tool_status', 'unknown')})"
-        for entry in log_entries
-        if entry.get("node") == "safe_tool_node"
+        for entry in tool_entries
+    ]
+    findings = [
+        f"- {_summarize_tool_output_for_report(entry['tool_name'], entry.get('tool_output') or {})}"
+        for entry in tool_entries
     ]
     found_part = ", ".join(completed) if completed else "none"
+    findings_block = "\n".join(findings) if findings else "- No completed tool findings recorded."
     unresolved_part = ", ".join(requested) if requested else "additional tool verification"
+    if error_note:
+        unresolved_part = f"{unresolved_part} (final synthesis fallback: {error_note[:120]})"
     return (
-        f"Reached the {max_iterations}-iteration safety limit. "
-        f"Completed tools so far: {found_part}. "
+        f"Reached the {max_iterations}-iteration safety limit.\n\n"
+        f"Findings gathered so far:\n{findings_block}\n\n"
+        f"Completed tools so far: {found_part}.\n"
         f"Still unresolved: {unresolved_part}. Please refine or split your request."
     )
 
@@ -191,6 +280,7 @@ def build_agent_graph(llm=None, max_iterations: int = MAX_AGENT_ITERATIONS):
             else [SystemMessage(content=SYSTEM_PROMPT), *history]
         )
 
+        fallback_reason: str | None = None
         if next_iter >= max_iterations:
             final_prompt = _build_final_synthesis_prompt(prompt, max_iterations)
             action = "limit_reached"
@@ -205,15 +295,25 @@ def build_agent_graph(llm=None, max_iterations: int = MAX_AGENT_ITERATIONS):
                         if isinstance(response.content, str)
                         else bool(response.content)
                     )
-                    fallback_text = (
-                        response.content
-                        if has_text
-                        else _build_limit_fallback(state.get("log", []), requested, max_iterations)
-                    )
+                    if has_text:
+                        fallback_text = response.content
+                    else:
+                        fallback_reason = "model_called_tool_on_final_step"
+                        fallback_text = _build_limit_fallback(
+                            state.get("log", []),
+                            requested,
+                            max_iterations,
+                        )
                     response = AIMessage(content=fallback_text)
-            except Exception:
+            except Exception as exc:
+                fallback_reason = str(exc)[:200]
                 response = AIMessage(
-                    content=_build_limit_fallback(state.get("log", []), requested, max_iterations)
+                    content=_build_limit_fallback(
+                        state.get("log", []),
+                        requested,
+                        max_iterations,
+                        error_note=fallback_reason,
+                    )
                 )
         else:
             response = llm_with_tools.invoke(prompt)
@@ -229,6 +329,8 @@ def build_agent_graph(llm=None, max_iterations: int = MAX_AGENT_ITERATIONS):
             "requested_tools": requested,
             "preview": str(response.content)[:200],
         }
+        if fallback_reason is not None:
+            entry["fallback_reason"] = fallback_reason
         return {
             "messages": [response],
             "iteration_count": next_iter,
