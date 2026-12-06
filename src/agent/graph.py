@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
-from langgraph.graph import END, StateGraph
+from langgraph.graph import END, START, StateGraph
 
 from src.agent.logger import log_agent_run, utc_now_iso
 from src.agent.state import AgentState
@@ -28,34 +28,100 @@ SYSTEM_PROMPT = (
 )
 
 
+def _trim_prior_turn_tool_history(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """Keep current-turn tool traces intact while stripping prior-turn tool messages and dangling tool_calls."""
+    last_human_idx = -1
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, HumanMessage):
+            last_human_idx = idx
+
+    if last_human_idx <= 0:
+        return messages
+
+    trimmed: list[AnyMessage] = []
+    for msg in messages[:last_human_idx]:
+        if isinstance(msg, ToolMessage):
+            continue
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            has_text = (
+                bool(msg.content.strip())
+                if isinstance(msg.content, str)
+                else bool(msg.content)
+            )
+            if has_text:
+                trimmed.append(AIMessage(content=msg.content))
+            continue
+        trimmed.append(msg)
+
+    trimmed.extend(messages[last_human_idx:])
+    return trimmed
+
+
+def _build_limit_fallback(log_entries: list[dict[str, Any]], requested: list[str], max_iterations: int) -> str:
+    completed = [
+        f"{entry['tool_name']} ({entry.get('tool_status', 'unknown')})"
+        for entry in log_entries
+        if entry.get("node") == "safe_tool_node"
+    ]
+    found_part = ", ".join(completed) if completed else "none"
+    unresolved_part = ", ".join(requested) if requested else "additional tool verification"
+    return (
+        f"Reached the {max_iterations}-iteration safety limit. "
+        f"Completed tools so far: {found_part}. "
+        f"Still unresolved: {unresolved_part}. Please refine or split your request."
+    )
+
+
 def build_agent_graph(llm=None, max_iterations: int = MAX_AGENT_ITERATIONS):
     """Build and compile the 5-iteration LangGraph workflow."""
     if max_iterations < 1:
         raise ValueError("max_iterations must be at least 1.")
 
-    llm_with_tools = (llm if llm is not None else build_chat_model()).bind_tools(TOOLS)
+    base_llm = llm if llm is not None else build_chat_model()
+    llm_with_tools = base_llm.bind_tools(TOOLS)
 
     def llm_node(state: AgentState) -> dict[str, Any]:
         next_iter = state.get("iteration_count", 0) + 1
-        history = list(state.get("messages", []))
-        prompt = history if history and isinstance(history[0], SystemMessage) else [SystemMessage(content=SYSTEM_PROMPT), *history]
+        history = _trim_prior_turn_tool_history(list(state.get("messages", [])))
+        prompt = (
+            history
+            if history and isinstance(history[0], SystemMessage)
+            else [SystemMessage(content=SYSTEM_PROMPT), *history]
+        )
 
-        response = llm_with_tools.invoke(prompt)
-        tool_calls = list(getattr(response, "tool_calls", None) or [])
-        requested = [str(tc.get("name", "")) for tc in tool_calls]
-
-        if tool_calls and next_iter >= max_iterations:
+        if next_iter >= max_iterations:
+            final_prompt = [
+                *prompt,
+                SystemMessage(
+                    content=(
+                        f"You have reached iteration {next_iter} of {max_iterations} (the final step). "
+                        "Do NOT call any more tools. Provide your final grounded response now, clearly "
+                        "summarizing: (1) what you found from the tool outputs gathered so far, and "
+                        "(2) what is still unresolved or could not be checked."
+                    )
+                ),
+            ]
+            response = base_llm.invoke(final_prompt)
+            tool_calls = list(getattr(response, "tool_calls", None) or [])
+            requested = [str(tc.get("name", "")) for tc in tool_calls]
             action = "limit_reached"
-            response = AIMessage(
-                content=(
-                    f"Reached the {max_iterations}-iteration safety limit before running further tools "
-                    f"({', '.join(requested)}). Please refine or split your request."
+            if tool_calls:
+                has_text = (
+                    bool(response.content.strip())
+                    if isinstance(response.content, str)
+                    else bool(response.content)
                 )
-            )
-        elif tool_calls:
-            action = "call_tools"
+                fallback_text = (
+                    response.content
+                    if has_text
+                    else _build_limit_fallback(state.get("log", []), requested, max_iterations)
+                )
+                response = AIMessage(content=fallback_text)
         else:
-            action = "final_answer"
+            response = llm_with_tools.invoke(prompt)
+            tool_calls = list(getattr(response, "tool_calls", None) or [])
+            requested = [str(tc.get("name", "")) for tc in tool_calls]
+            action = "call_tools" if tool_calls else "final_answer"
 
         entry = {
             "timestamp": utc_now_iso(),
@@ -105,17 +171,23 @@ def build_agent_graph(llm=None, max_iterations: int = MAX_AGENT_ITERATIONS):
                     }
 
             tool_messages.append(
-                ToolMessage(content=json.dumps(payload, ensure_ascii=False, default=str), tool_call_id=call_id, name=name)
+                ToolMessage(
+                    content=json.dumps(payload, ensure_ascii=False, default=str),
+                    tool_call_id=call_id,
+                    name=name,
+                )
             )
             updated_log.append(
                 {
                     "timestamp": utc_now_iso(),
                     "iteration": iteration,
                     "node": "safe_tool_node",
+                    "action": "tool_execution",
                     "tool_name": name,
                     "tool_args": args,
                     "tool_status": payload.get("status", "unknown"),
                     "error_type": payload.get("error_type"),
+                    "tool_output": payload,
                     "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
                 }
             )
@@ -131,8 +203,12 @@ def build_agent_graph(llm=None, max_iterations: int = MAX_AGENT_ITERATIONS):
     workflow = StateGraph(AgentState)
     workflow.add_node("llm_node", llm_node)
     workflow.add_node("safe_tool_node", safe_tool_node)
-    workflow.set_entry_point("llm_node")
-    workflow.add_conditional_edges("llm_node", route_after_llm, {"safe_tool_node": "safe_tool_node", "end": END})
+    workflow.add_edge(START, "llm_node")
+    workflow.add_conditional_edges(
+        "llm_node",
+        route_after_llm,
+        {"safe_tool_node": "safe_tool_node", "end": END},
+    )
     workflow.add_edge("safe_tool_node", "llm_node")
     return workflow.compile()
 

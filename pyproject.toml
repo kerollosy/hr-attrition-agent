@@ -11,6 +11,7 @@ dependencies = [
     "chromadb>=1.5.9",
     "joblib>=1.6.0",
     "langchain-core>=1.8.5",
+    "langchain-google-genai>=4.5.4",
     "langchain-openai>=1.8.5",
     "langgraph>=1.2.25",
     "neo4j>=6.4.1",
