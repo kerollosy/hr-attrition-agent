@@ -96,6 +96,12 @@ sequenceDiagram
   - `include_policies`: boolean (default `True`) to include governing `HRPolicy` nodes
 - **Tool Interface:** Parameterized Cypher queries exposed via `query_role_support_raw` and `@tool` wrapper `query_role_support_tool`, returning structured JSON with `status: "ok"` (deduplicated, sorted `departments`/`roles`, `benefits`, `trainings`, and `related_policies`) or `status: "error"` (`validation_error`, `not_found`, `graph_db_unavailable`, `query_failed`).
 
+### 7. LangGraph Agent Loop, Logging & CLI
+- **Graph & State (`src/agent/state.py`, `src/agent/graph.py`):** Defines `AgentState` (`messages`, `iteration_count`, `log`) and compiles a `StateGraph` cycling between `llm_node` and `safe_tool_node` up to `MAX_AGENT_ITERATIONS = 5`. Stops early when no tools are needed, handles unknown/crashing tools without crashing, strips prior-turn `ToolMessage`s and dangling `tool_calls` on multi-turn chats, and on iteration 5 disables tool binding and prompts the LLM to summarize what was found and what remains unresolved.
+- **Multi-Provider LLM Config (`src/config.py`):** Loads `LLM_API_KEY` (or provider-specific keys) from `.env` and auto-configures **OpenAI**, **Google Gemini**, **Groq**, **HuggingFace Inference Router**, custom OpenAI-compatible endpoints, or local **Ollama**.
+- **Per-Iteration Logging (`src/agent/logger.py`, `logs/test_runs.jsonl`):** Records every LLM decision and tool execution (`tool_name`, `tool_args`, `tool_status`, `error_type`, `tool_output`, `duration_ms`) plus a `run_summary` line in JSONL format.
+- **CLI Interface (`src/cli.py`):** Provides an interactive chat loop (`clear`/`reset`, `exit`/`quit`) and single-query mode (`-q` / `--query`) with graceful runtime error handling.
+
 ---
 
 ## Team Structure (7 Roles)
@@ -138,10 +144,10 @@ hr-attrition-agent/
 │   └── chroma_db/                    # Local persisted ChromaDB vector store (gitignored)
 ├── neo4j/
 │   └── seed.cypher                   # Idempotent Neo4j setup script (uses MERGE)
-├── logs/                             # Deliverable 5: Saved per-iteration agent test logs (planned)
+├── logs/                             # Deliverable 5: Saved per-iteration agent test logs
 │   └── test_runs.jsonl
 ├── src/
-│   ├── config.py                     # Centralized paths and environment loading (planned)
+│   ├── config.py                     # Centralized paths and multi-provider LLM configuration
 │   ├── graph/
 │   │   └── seed_neo4j.py             # Python runner to execute neo4j/seed.cypher
 │   ├── ml/
@@ -152,16 +158,17 @@ hr-attrition-agent/
 │   │   ├── ml_tool.py                # Standalone ML function + LangGraph @tool
 │   │   ├── vector_tool.py            # Standalone ChromaDB search + LangGraph @tool
 │   │   └── graph_tool.py             # Standalone Neo4j Cypher queries + LangGraph @tool
-│   ├── agent/                        # (planned)
+│   ├── agent/
+│   │   ├── __init__.py               # Public agent exports
 │   │   ├── state.py                  # TypedDict AgentState (messages, iteration_count, log)
-│   │   ├── logger.py                 # Structured JSONL iteration logger
+│   │   ├── logger.py                 # Structured JSONL iteration & tool-output logger
 │   │   └── graph.py                  # LangGraph StateGraph workflow
-│   └── cli.py                        # Interactive command-line chat interface (planned)
+│   └── cli.py                        # Interactive & single-query command-line chat interface
 └── tests/
     ├── test_ml_tool.py               # ML prediction tool unit & validation tests
     ├── test_vector_tool.py           # ChromaDB ingestion & policy search tool tests
     ├── test_graph_tool.py            # Neo4j graph tool unit & live integration tests
-    └── test_agent_loop.py            # Phase 2 dynamic routing, error & limit tests (planned)
+    └── test_agent_loop.py            # Phase 2 dynamic routing, error, logging & cap tests
 ```
 
 ---
@@ -188,10 +195,12 @@ uv sync
 ```
 
 ### 2. Configure Environment Variables & Start Local Neo4j
-Copy `.env.example` to `.env` (`.env` is already gitignored). The defaults match the local Docker Neo4j service in `docker-compose.yml` (or you can swap in **Neo4j AuraDB Free** cloud credentials):
+Copy `.env.example` to `.env` (`.env` is already gitignored). Set `LLM_API_KEY` (supports OpenAI, Gemini, Groq, HuggingFace Router, or local Ollama via `LLM_PROVIDER=ollama`), and keep the local Docker Neo4j defaults (or swap in **Neo4j AuraDB Free** cloud credentials):
 ```env
-# LLM provider API key (used by the Phase 2 LangGraph agent)
+# LLM provider API key (auto-detects OpenAI, Gemini, Groq, HuggingFace Router, or Ollama)
 LLM_API_KEY=your_api_key_here
+# Optional: LLM_PROVIDER=openai | gemini | groq | huggingface | openai_compatible | ollama
+# Optional: LLM_MODEL=gpt-4o-mini
 
 # Local Docker Neo4j defaults
 NEO4J_URI=bolt://localhost:7687
@@ -219,20 +228,25 @@ uv run python src/graph/seed_neo4j.py
 # Or paste and run neo4j/seed.cypher inside Neo4j Browser (http://localhost:7474) / AuraDB Query console
 ```
 
-### 4. Verify Tools Independently
+### 4. Verify Tools & Agent Independently
 ```bash
-# Run the full test suite (unit tests + live Neo4j integration tests)
+# Run the full test suite (Phase 1 tools + Phase 2 agent loop tests)
 uv run pytest
 
-# Or run individual tool tests
+# Or run individual test suites
 uv run pytest tests/test_ml_tool.py
 uv run pytest tests/test_vector_tool.py
 uv run pytest tests/test_graph_tool.py
+uv run pytest tests/test_agent_loop.py
 ```
 
-### 5. Run the LangGraph Agent *(upcoming: Phase 2)*
+### 5. Run the LangGraph Agent
 ```bash
+# Interactive chat mode (logs iterations to logs/test_runs.jsonl)
 uv run python src/cli.py
+
+# Single-query mode
+uv run python src/cli.py -q "What is our policy on overtime limits?"
 ```
 
 ---
