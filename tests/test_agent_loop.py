@@ -2,11 +2,15 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from src import cli
 from src.agent import graph as graph_module
-from src.agent.graph import _trim_prior_turn_tool_history, run_agent_query
+from src.agent.graph import (
+    _build_final_synthesis_prompt,
+    _trim_prior_turn_tool_history,
+    run_agent_query,
+)
 from src.agent.logger import read_jsonl_logs
 from src.config import GROQ_BASE_URL, HF_BASE_URL, OLLAMA_BASE_URL, get_llm_config
 from src.graph.seed_neo4j import get_neo4j_config
@@ -346,6 +350,80 @@ def test_multi_turn_history_trims_dangling_tool_calls():
     assert isinstance(trimmed[3], HumanMessage) and trimmed[3].content == "Turn 2"
     assert isinstance(trimmed[4], AIMessage) and len(trimmed[4].tool_calls) == 1
     assert isinstance(trimmed[5], ToolMessage) and trimmed[5].tool_call_id == "tc_2"
+
+    # Prior-turn cap preserves the most recent turns within max_prior_messages
+    capped = _trim_prior_turn_tool_history(
+        [
+            HumanMessage(content="Old 1"),
+            AIMessage(content="Old 1 ans"),
+            HumanMessage(content="Old 2"),
+            AIMessage(content="Old 2 ans"),
+            HumanMessage(content="Recent"),
+            AIMessage(content="Recent ans"),
+            HumanMessage(content="Current"),
+        ],
+        max_prior_messages=2,
+    )
+    assert [m.content for m in capped] == ["Recent", "Recent ans", "Current"]
+
+
+def test_final_synthesis_prompt_strips_tool_messages():
+    prompt = [
+        SystemMessage(content="System prompt"),
+        HumanMessage(content="Compare roles"),
+        AIMessage(
+            content="Checking...",
+            tool_calls=[{"id": "tc_1", "name": "query_role_support_tool", "args": {"job_role": "Manager"}}],
+        ),
+        ToolMessage(
+            content='{"status":"ok","job_role":"Manager"}',
+            tool_call_id="tc_1",
+            name="query_role_support_tool",
+        ),
+    ]
+
+    final_prompt = _build_final_synthesis_prompt(prompt, max_iterations=5)
+    assert not any(isinstance(m, ToolMessage) for m in final_prompt)
+    assert not any(isinstance(m, AIMessage) and getattr(m, "tool_calls", None) for m in final_prompt)
+    assert any(isinstance(m, AIMessage) and m.content == "Checking..." for m in final_prompt)
+    assert "query_role_support_tool" in final_prompt[-1].content
+    assert '"job_role":"Manager"' in final_prompt[-1].content
+    assert "Do NOT call any tools" in final_prompt[-1].content
+
+
+def test_iteration_five_provider_error_falls_back_gracefully(tmp_path):
+    class ErrorOnIterFiveLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def bind_tools(self, tools):
+            return self
+
+        def invoke(self, messages):
+            self.calls += 1
+            if self.calls >= 5:
+                raise RuntimeError("Error code: 400 - Tool choice is none, but model called a tool")
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": f"e{self.calls}",
+                        "name": "search_hr_policies_tool",
+                        "args": {"query": "overtime policy", "top_k": 1},
+                    }
+                ],
+            )
+
+    res = run_agent_query(
+        "Keep running until provider rejects iter 5",
+        llm=ErrorOnIterFiveLLM(),
+        log_path=tmp_path / "iter5_err.jsonl",
+    )
+    assert res["iteration_count"] == 5
+    assert len(res["tools_called"]) == 4
+    assert res["log"][-1]["action"] == "limit_reached"
+    assert "safety limit" in res["answer"].lower()
+    assert "Completed tools so far:" in res["answer"]
 
 
 def test_multi_provider_llm_config(monkeypatch):

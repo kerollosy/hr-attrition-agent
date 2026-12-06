@@ -28,7 +28,66 @@ SYSTEM_PROMPT = (
 )
 
 
-def _trim_prior_turn_tool_history(messages: list[AnyMessage]) -> list[AnyMessage]:
+def _compact_for_llm(payload: dict[str, Any], tool_name: str) -> dict[str, Any]:
+    """Strip redundant metadata from successful tool outputs before placing them in ToolMessage."""
+    if payload.get("status") != "ok":
+        return payload
+
+    if tool_name == "search_hr_policies_tool":
+        return {
+            "status": "ok",
+            "query": payload.get("query"),
+            "results": [
+                {
+                    "policy_id": r.get("policy_id"),
+                    "score": r.get("relevance_score"),
+                    "passage": r.get("passage"),
+                }
+                for r in payload.get("results", [])
+            ],
+        }
+
+    if tool_name == "query_role_support_tool":
+        compact = {
+            k: v
+            for k, v in payload.items()
+            if k not in {"tool", "benefits", "trainings", "related_policies"}
+        }
+        compact["benefits"] = [
+            {
+                "id": b.get("id"),
+                "name": b.get("name"),
+                "description": b.get("description"),
+                "policy_id": b.get("policy_id"),
+            }
+            for b in payload.get("benefits", [])
+        ]
+        compact["trainings"] = [
+            {
+                "id": t.get("id"),
+                "name": t.get("name"),
+                "format": t.get("format"),
+                "duration": t.get("duration"),
+                "policy_id": t.get("policy_id"),
+            }
+            for t in payload.get("trainings", [])
+        ]
+        compact["related_policies"] = [
+            {
+                "policy_id": p.get("policy_id"),
+                "title": p.get("title"),
+            }
+            for p in payload.get("related_policies", [])
+        ]
+        return compact
+
+    return {k: v for k, v in payload.items() if k != "tool"}
+
+
+def _trim_prior_turn_tool_history(
+    messages: list[AnyMessage],
+    max_prior_messages: int = 6,
+) -> list[AnyMessage]:
     """Keep current-turn tool traces intact while stripping prior-turn tool messages and dangling tool_calls."""
     last_human_idx = -1
     for idx, msg in enumerate(messages):
@@ -53,8 +112,51 @@ def _trim_prior_turn_tool_history(messages: list[AnyMessage]) -> list[AnyMessage
             continue
         trimmed.append(msg)
 
+    if max_prior_messages > 0 and len(trimmed) > max_prior_messages:
+        trimmed = trimmed[-max_prior_messages:]
+
     trimmed.extend(messages[last_human_idx:])
     return trimmed
+
+
+def _build_final_synthesis_prompt(
+    prompt: list[AnyMessage],
+    max_iterations: int,
+) -> list[AnyMessage]:
+    """Convert conversation + tool outputs into a tool-free prompt for final synthesis on iteration N."""
+    clean_messages: list[AnyMessage] = []
+    tool_summaries: list[str] = []
+
+    for msg in prompt:
+        if isinstance(msg, ToolMessage):
+            tool_name = msg.name or "tool"
+            content = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, ensure_ascii=False)
+            tool_summaries.append(f"- {tool_name}: {content}")
+            continue
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            has_text = (
+                bool(msg.content.strip())
+                if isinstance(msg.content, str)
+                else bool(msg.content)
+            )
+            if has_text:
+                clean_messages.append(AIMessage(content=msg.content))
+            continue
+        clean_messages.append(msg)
+
+    tool_block = "\n".join(tool_summaries) if tool_summaries else "(no tool outputs collected)"
+    clean_messages.append(
+        HumanMessage(
+            content=(
+                f"Tool outputs gathered so far:\n{tool_block}\n\n"
+                f"You have reached iteration {max_iterations} of {max_iterations} (the final step). "
+                "Do NOT call any tools. Using ONLY the tool outputs above, provide your final "
+                "grounded response summarizing: (1) what you found so far, and (2) what is still "
+                "unresolved or could not be checked."
+            )
+        )
+    )
+    return clean_messages
 
 
 def _build_limit_fallback(log_entries: list[dict[str, Any]], requested: list[str], max_iterations: int) -> str:
@@ -90,33 +192,29 @@ def build_agent_graph(llm=None, max_iterations: int = MAX_AGENT_ITERATIONS):
         )
 
         if next_iter >= max_iterations:
-            final_prompt = [
-                *prompt,
-                SystemMessage(
-                    content=(
-                        f"You have reached iteration {next_iter} of {max_iterations} (the final step). "
-                        "Do NOT call any more tools. Provide your final grounded response now, clearly "
-                        "summarizing: (1) what you found from the tool outputs gathered so far, and "
-                        "(2) what is still unresolved or could not be checked."
-                    )
-                ),
-            ]
-            response = base_llm.invoke(final_prompt)
-            tool_calls = list(getattr(response, "tool_calls", None) or [])
-            requested = [str(tc.get("name", "")) for tc in tool_calls]
+            final_prompt = _build_final_synthesis_prompt(prompt, max_iterations)
             action = "limit_reached"
-            if tool_calls:
-                has_text = (
-                    bool(response.content.strip())
-                    if isinstance(response.content, str)
-                    else bool(response.content)
+            requested: list[str] = []
+            try:
+                response = base_llm.invoke(final_prompt)
+                tool_calls = list(getattr(response, "tool_calls", None) or [])
+                requested = [str(tc.get("name", "")) for tc in tool_calls]
+                if tool_calls:
+                    has_text = (
+                        bool(response.content.strip())
+                        if isinstance(response.content, str)
+                        else bool(response.content)
+                    )
+                    fallback_text = (
+                        response.content
+                        if has_text
+                        else _build_limit_fallback(state.get("log", []), requested, max_iterations)
+                    )
+                    response = AIMessage(content=fallback_text)
+            except Exception:
+                response = AIMessage(
+                    content=_build_limit_fallback(state.get("log", []), requested, max_iterations)
                 )
-                fallback_text = (
-                    response.content
-                    if has_text
-                    else _build_limit_fallback(state.get("log", []), requested, max_iterations)
-                )
-                response = AIMessage(content=fallback_text)
         else:
             response = llm_with_tools.invoke(prompt)
             tool_calls = list(getattr(response, "tool_calls", None) or [])
@@ -170,9 +268,15 @@ def build_agent_graph(llm=None, max_iterations: int = MAX_AGENT_ITERATIONS):
                         "message": str(exc),
                     }
 
+            compact_payload = _compact_for_llm(payload, name)
             tool_messages.append(
                 ToolMessage(
-                    content=json.dumps(payload, ensure_ascii=False, default=str),
+                    content=json.dumps(
+                        compact_payload,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        default=str,
+                    ),
                     tool_call_id=call_id,
                     name=name,
                 )
