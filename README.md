@@ -96,11 +96,12 @@ sequenceDiagram
   - `include_policies`: boolean (default `True`) to include governing `HRPolicy` nodes
 - **Tool Interface:** Parameterized Cypher queries exposed via `query_role_support_raw` and `@tool` wrapper `query_role_support_tool`, returning structured JSON with `status: "ok"` (deduplicated, sorted `departments`/`roles`, `benefits`, `trainings`, and `related_policies`) or `status: "error"` (`validation_error`, `not_found`, `graph_db_unavailable`, `query_failed`).
 
-### 7. LangGraph Agent Loop, Logging & CLI
-- **Graph & State (`src/agent/state.py`, `src/agent/graph.py`):** Defines `AgentState` (`messages`, `iteration_count`, `log`) and compiles a `StateGraph` cycling between `llm_node` and `safe_tool_node` up to `MAX_AGENT_ITERATIONS = 5`. Stops early when no tools are needed, handles unknown/crashing tools without crashing, strips prior-turn `ToolMessage`s and dangling `tool_calls` on multi-turn chats, and on iteration 5 disables tool binding and prompts the LLM to summarize what was found and what remains unresolved.
+### 7. LangGraph Agent Loop, Logging & Interfaces
+- **Graph & State (`src/agent/state.py`, `src/agent/graph.py`):** Defines `AgentState` (`messages`, `iteration_count`, `log`) and compiles a `StateGraph` cycling between `llm_node` and `safe_tool_node` up to `MAX_AGENT_ITERATIONS = 5`. Stops early when no tools are needed, handles unknown/crashing tools without crashing, strips prior-turn `ToolMessage`s and dangling `tool_calls` on multi-turn chats, supports live step streaming via `on_step`, and on iteration 5 synthesizes gathered findings without calling more tools.
 - **Multi-Provider LLM Config (`src/config.py`):** Loads `LLM_API_KEY` (or provider-specific keys) from `.env` and auto-configures **OpenAI**, **Google Gemini**, **Groq**, **HuggingFace Inference Router**, custom OpenAI-compatible endpoints, or local **Ollama**.
 - **Per-Iteration Logging (`src/agent/logger.py`, `logs/test_runs.jsonl`):** Records every LLM decision and tool execution (`tool_name`, `tool_args`, `tool_status`, `error_type`, `tool_output`, `duration_ms`) plus a `run_summary` line in JSONL format.
-- **CLI Interface (`src/cli.py`):** Provides an interactive chat loop (`clear`/`reset`, `exit`/`quit`) and single-query mode (`-q` / `--query`) with graceful runtime error handling.
+- **Rich AI CLI (`src/cli.py`):** OpenCode-style terminal interface powered by `rich` with Markdown table/bold rendering, live tool execution status, slash commands (`/help`, `/trace`, `/clear`, `/exit`), and single-query flags (`-q`, `--trace`).
+- **Streamlit Web Chat GUI (`src/app.py`):** Browser chat UI (`st.chat_message`, live `st.status` tool trace, collapsible JSON expander, and one-click sidebar demo prompts).
 
 ---
 
@@ -116,7 +117,7 @@ sequenceDiagram
 | **4. Vector Database (ChromaDB) Engineer** | *TBD* | Builds the document chunking and embedding ingestion script (`PersistentClient`) and the standalone semantic search tool & tests. | `src/rag/ingest_chroma.py`, `src/tools/vector_tool.py`, `tests/test_vector_tool.py`, `artifacts/chroma_db/` |
 | **5. Graph Database (Neo4j) Engineer** | *TBD* | Sets up local Docker Neo4j / AuraDB, writes the idempotent `seed.cypher` & Python seeder, and builds parameterized Cypher query tools & tests. | `docker-compose.yml`, `neo4j/seed.cypher`, `src/graph/seed_neo4j.py`, `src/tools/graph_tool.py`, `tests/test_graph_tool.py` |
 | **6. Testing, Logging & QA Engineer** | *TBD* | Implements the per-iteration JSONL logger, writes unit tests for all 3 tools, and runs the agent integration test suite (capturing Deliverable 5 logs). | `src/agent/logger.py`, `tests/`, `logs/` |
-| **7. Interface & Documentation Lead** | *TBD* | Builds the CLI/chat interface, maintains `README.md` and architecture diagrams, and organizes the pre-discussion team walkthrough. | `src/cli.py`, `README.md`, `docs/` |
+| **7. Interface & Documentation Lead** | *TBD* | Builds the Rich CLI & Streamlit chat interfaces, maintains `README.md` and architecture diagrams, and organizes the pre-discussion team walkthrough. | `src/cli.py`, `src/app.py`, `README.md` |
 
 ---
 
@@ -163,7 +164,8 @@ hr-attrition-agent/
 │   │   ├── state.py                  # TypedDict AgentState (messages, iteration_count, log)
 │   │   ├── logger.py                 # Structured JSONL iteration & tool-output logger
 │   │   └── graph.py                  # LangGraph StateGraph workflow
-│   └── cli.py                        # Interactive & single-query command-line chat interface
+│   ├── cli.py                        # Rich AI command-line chat interface
+│   └── app.py                        # Streamlit web chat GUI
 └── tests/
     ├── test_ml_tool.py               # ML prediction tool unit & validation tests
     ├── test_vector_tool.py           # ChromaDB ingestion & policy search tool tests
@@ -242,11 +244,14 @@ uv run pytest tests/test_agent_loop.py
 
 ### 5. Run the LangGraph Agent
 ```bash
-# Interactive chat mode (logs iterations to logs/test_runs.jsonl)
+# Option A: Rich AI CLI (interactive mode with live tool traces & Markdown tables)
 uv run python src/cli.py
 
-# Single-query mode
-uv run python src/cli.py -q "What is our policy on overtime limits?"
+# CLI single-query mode (with optional --trace for full tool JSON)
+uv run python src/cli.py -q "What is our policy on overtime limits?" --trace
+
+# Option B: Streamlit Web Chat GUI (opens in browser)
+uv run streamlit run src/app.py
 ```
 
 ---
