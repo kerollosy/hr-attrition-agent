@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from src import cli
+from src import app, cli
 from src.agent import graph as graph_module
 from src.agent.graph import (
     _build_final_synthesis_prompt,
@@ -512,6 +512,74 @@ def test_cli_single_query(monkeypatch, capsys):
 
     assert rc == 0
     assert "POL-02" in captured.out
+
+
+def test_cli_single_query_with_trace(monkeypatch, capsys):
+    fake_llm = FakeLLM(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "t1",
+                        "name": "search_hr_policies_tool",
+                        "args": {"query": "overtime policy", "top_k": 1},
+                    }
+                ],
+            ),
+            AIMessage(content="Per POL-02, overtime is capped at 10 hours/week."),
+        ]
+    )
+    monkeypatch.setattr(cli, "get_llm_config", lambda: get_llm_config_stub())
+    monkeypatch.setattr(cli, "build_agent_graph", lambda: graph_module.build_agent_graph(llm=fake_llm))
+
+    rc = cli.main(["-q", "Overtime limits?", "--no-log", "--trace"])
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    assert "search_hr_policies_tool" in captured.out
+    assert "POL-02" in captured.out
+
+
+def test_run_agent_query_on_step_streams_events(tmp_path):
+    events: list[dict] = []
+    llm = FakeLLM(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "s1",
+                        "name": "search_hr_policies_tool",
+                        "args": {"query": "overtime limits", "top_k": 1},
+                    }
+                ],
+            ),
+            AIMessage(content="Per POL-02, overtime is capped."),
+        ]
+    )
+
+    res = run_agent_query(
+        "Overtime policy?",
+        llm=llm,
+        log_path=tmp_path / "stream.jsonl",
+        on_step=events.append,
+    )
+
+    assert res["iteration_count"] == 2
+    assert [(e["node"], e["action"]) for e in events] == [
+        ("llm_node", "call_tools"),
+        ("safe_tool_node", "tool_execution"),
+        ("llm_node", "final_answer"),
+    ]
+
+
+def test_streamlit_app_helpers_import_cleanly():
+    assert len(app.DEMO_PROMPTS) == 6
+    assert all(label and prompt for label, prompt in app.DEMO_PROMPTS)
+    artifacts = app.check_local_artifacts()
+    assert set(artifacts.keys()) == {"ml_model", "chroma_db"}
+    assert all(isinstance(v, bool) for v in artifacts.values())
 
 
 def get_llm_config_stub():

@@ -1,5 +1,6 @@
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -427,6 +428,7 @@ def run_agent_query(
     history: list[AnyMessage] | None = None,
     max_iterations: int = MAX_AGENT_ITERATIONS,
     log_path: Path | str | None = DEFAULT_AGENT_LOG_PATH,
+    on_step: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Run one HR query through the LangGraph agent and log iterations to JSONL."""
     cleaned = user_query.strip()
@@ -434,13 +436,23 @@ def run_agent_query(
         raise ValueError("user_query must be non-empty.")
 
     graph = compiled_graph or build_agent_graph(llm=llm, max_iterations=max_iterations)
-    result = graph.invoke(
-        {
-            "messages": [*(history or []), HumanMessage(content=cleaned)],
-            "iteration_count": 0,
-            "log": [],
-        }
-    )
+    input_state: AgentState = {
+        "messages": [*(history or []), HumanMessage(content=cleaned)],
+        "iteration_count": 0,
+        "log": [],
+    }
+
+    if on_step is None:
+        result = graph.invoke(input_state)
+    else:
+        seen_log_count = 0
+        result = input_state
+        for snapshot in graph.stream(input_state, stream_mode="values"):
+            result = snapshot
+            current_log = snapshot.get("log", [])
+            for entry in current_log[seen_log_count:]:
+                on_step(entry)
+            seen_log_count = len(current_log)
 
     answer = next(
         (str(m.content).strip() for m in reversed(result["messages"]) if isinstance(m, AIMessage)),
