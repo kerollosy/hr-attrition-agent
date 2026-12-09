@@ -105,22 +105,6 @@ sequenceDiagram
 
 ---
 
-## Team Structure (7 Roles)
-
-> **Course Grading Reminder:** In the oral project discussion, every team member will be asked individual questions about the codebase. Code written without understanding results in a zero. All 7 members must review the architecture and understand how every tool connects to LangGraph.
-
-| Role | Member Name | Core Responsibilities | Primary Files Owned |
-| :--- | :--- | :--- | :--- |
-| **1. Project Lead & LangGraph Architect** | *TBD* | Designs `AgentState`, builds the LangGraph `StateGraph` (nodes, conditional edges, 5-iteration cap), integrates all tools, and reviews pull requests. | `src/agent/state.py`, `src/agent/graph.py` |
-| **2. ML Pipeline Engineer** | *TBD* | Loads & cleans the IBM HR Attrition dataset, trains and saves the Scikit-Learn classification pipeline, and builds the validated ML prediction tool & tests. | `src/ml/train_model.py`, `src/tools/ml_tool.py`, `tests/test_ml_tool.py`, `artifacts/attrition_model.joblib` |
-| **3. HR Policy & Data Curator** | *TBD* | Writes/formats the 6–8 clean Markdown HR policy, employee development, and retention guideline documents (with clear Policy IDs for RAG citations). | `data/hr_docs/*.md` |
-| **4. Vector Database (ChromaDB) Engineer** | *TBD* | Builds the document chunking and embedding ingestion script (`PersistentClient`) and the standalone semantic search tool & tests. | `src/rag/ingest_chroma.py`, `src/tools/vector_tool.py`, `tests/test_vector_tool.py`, `artifacts/chroma_db/` |
-| **5. Graph Database (Neo4j) Engineer** | *TBD* | Sets up local Docker Neo4j / AuraDB, writes the idempotent `seed.cypher` & Python seeder, and builds parameterized Cypher query tools & tests. | `docker-compose.yml`, `neo4j/seed.cypher`, `src/graph/seed_neo4j.py`, `src/tools/graph_tool.py`, `tests/test_graph_tool.py` |
-| **6. Testing, Logging & QA Engineer** | *TBD* | Implements the per-iteration JSONL logger, writes unit tests for all 3 tools, and runs the agent integration test suite (capturing Deliverable 5 logs). | `src/agent/logger.py`, `tests/`, `logs/` |
-| **7. Interface & Documentation Lead** | *TBD* | Builds the Rich CLI & Streamlit chat interfaces, maintains `README.md` and architecture diagrams, and organizes the pre-discussion team walkthrough. | `src/cli.py`, `src/app.py`, `README.md` |
-
----
-
 ## Repository Structure
 
 ```text
