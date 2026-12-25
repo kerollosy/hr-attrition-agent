@@ -109,7 +109,7 @@ sequenceDiagram
 
 ```text
 hr-attrition-agent/
-├── README.md                         # Setup instructions, diagrams, and team roles
+├── README.md                         # Architecture diagrams, setup, and usage
 ├── pyproject.toml                    # Project metadata, Python >=3.11 & dependencies (uv)
 ├── uv.lock                           # Locked dependency versions
 ├── docker-compose.yml                # Local Neo4j 5 Community container setup
@@ -124,12 +124,12 @@ hr-attrition-agent/
 │       ├── pol04_learning_development.md
 │       ├── pol05_internal_mobility.md
 │       └── pol06_retention_checkin_guide.md
-├── artifacts/                        # Saved Deliverables (ML model + ChromaDB store)
+├── artifacts/                        # Saved artifacts (ML model + ChromaDB store)
 │   ├── attrition_model.joblib
 │   └── chroma_db/                    # Local persisted ChromaDB vector store (gitignored)
 ├── neo4j/
 │   └── seed.cypher                   # Idempotent Neo4j setup script (uses MERGE)
-├── logs/                             # Deliverable 5: Saved per-iteration agent test logs
+├── logs/                             # Structured per-iteration agent execution logs
 │   └── test_runs.jsonl
 ├── src/
 │   ├── config.py                     # Centralized paths and multi-provider LLM configuration
@@ -154,17 +154,8 @@ hr-attrition-agent/
     ├── test_ml_tool.py               # ML prediction tool unit & validation tests
     ├── test_vector_tool.py           # ChromaDB ingestion & policy search tool tests
     ├── test_graph_tool.py            # Neo4j graph tool unit & live integration tests
-    └── test_agent_loop.py            # Phase 2 dynamic routing, error, logging & cap tests
+    └── test_agent_loop.py            # Dynamic routing, error recovery, logging & cap tests
 ```
-
----
-
-## 2-Week Project Timeline
-
-* **Days 1–4 (Phase 1 — Build 3 Independent Tools):** Set up Git repo & Neo4j AuraDB Free; train/save ML model; write HR Markdown docs & ingest into ChromaDB; seed Neo4j graph. Verify every tool runs standalone and returns JSON.
-* **Days 5–9 (Phase 2 — LangGraph Agent & Interface):** Wrap tools with Pydantic schemas; build the 5-iteration LangGraph loop with conditional routing, error handling, JSONL logging, and CLI chat.
-* **Days 10–12 (Phase 3 — Testing & Deliverables):** Test 1-tool early stopping, 3-tool chaining, missing-info prompts, what-if comparisons, invalid inputs, and the 5-iteration cap. Save final test logs in `logs/`.
-* **Days 13–14 (Phase 4 — Final Polish & Oral Exam Prep):** Verify a fresh setup follows this README cleanly; run a full team walkthrough so all 7 members can explain every tool and graph edge.
 
 ---
 
@@ -173,7 +164,7 @@ hr-attrition-agent/
 ### 1. Clone Repository & Sync Environment (`uv`)
 Requires **Python `>= 3.11`** and [`uv`](https://docs.astral.sh/uv/).
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/kerollosy/hr-attrition-agent.git
 cd hr-attrition-agent
 
 # Creates .venv and installs locked runtime & dev dependencies (including pytest)
@@ -200,23 +191,23 @@ Start the local Neo4j container:
 docker compose up -d
 ```
 
-### 3. Build Saved Artifacts & Seed Databases (Phase 1)
+### 3. Build Saved Artifacts & Seed Databases
 ```bash
-# Step 1 (Implemented): Train and save the Scikit-Learn classification model
+# Step 1: Train and save the Scikit-Learn classification model
 # Note: artifacts/attrition_model.joblib is already included and can be regenerated with:
 uv run python src/ml/train_model.py
 
-# Step 2 (Implemented): Chunk, embed locally, and persist HR documents in ChromaDB
+# Step 2: Chunk, embed locally, and persist HR documents in ChromaDB
 uv run python src/rag/ingest_chroma.py
 
-# Step 3 (Implemented): Seed the Neo4j graph (idempotent; safe to re-run)
+# Step 3: Seed the Neo4j graph (idempotent; safe to re-run)
 uv run python src/graph/seed_neo4j.py
 # Or paste and run neo4j/seed.cypher inside Neo4j Browser (http://localhost:7474) / AuraDB Query console
 ```
 
 ### 4. Verify Tools & Agent Independently
 ```bash
-# Run the full test suite (Phase 1 tools + Phase 2 agent loop tests)
+# Run the full test suite (39 unit & integration tests)
 uv run pytest
 
 # Or run individual test suites

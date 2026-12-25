@@ -5,7 +5,7 @@ import pandas as pd
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-MODEL_PATH = "artifacts/attrition_model.joblib"
+from src.config import MODEL_PATH
 
 # Module-level cache so we only load the joblib file from disk once
 _LOADED_MODEL = None

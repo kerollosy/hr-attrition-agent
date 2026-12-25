@@ -1,7 +1,7 @@
 [project]
 name = "hr-attrition-agent"
 version = "0.1.0"
-description = "Project 8: Agentic AI Employee Attrition HR Assistant using LangGraph, ML, ChromaDB, and Neo4j"
+description = "Agentic AI Employee Attrition HR Assistant using LangGraph, Scikit-Learn, ChromaDB, and Neo4j"
 readme = "README.md"
 authors = [
     { name = "Kerollos Emad", email = "kerollos.em@gmail.com" }
